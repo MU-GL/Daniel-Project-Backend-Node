@@ -9,14 +9,26 @@ const authRoutes = require('./routes/auth');
 const app = express();
 const PORT = process.env.PORT || 3000;
 
+// CORS configuration - must be first
+app.use(cors({
+  origin: true, // Allow all origins
+  methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS', 'PATCH'],
+  allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'Accept', 'Origin'],
+  exposedHeaders: ['Content-Length', 'X-Requested-With'],
+  credentials: true,
+  maxAge: 86400 // Cache preflight for 24 hours
+}));
+
+// Handle preflight requests explicitly
+app.options('*', (req, res) => {
+  res.header('Access-Control-Allow-Origin', '*');
+  res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS, PATCH');
+  res.header('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With, Accept, Origin');
+  res.status(200).end();
+});
+
 // Security middleware
 app.use(helmet());
-app.use(cors({
-  origin: '*', // Allow all origins
-  methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'], // Allow all methods
-  allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With'], // Allow common headers
-  credentials: false // Set to false when origin is '*'
-}));
 
 // Rate limiting
 const limiter = rateLimit({
@@ -26,12 +38,23 @@ const limiter = rateLimit({
 });
 app.use(limiter);
 
-// CORS preflight handler
-app.options('*', cors());
-
 // Body parsing middleware
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
+
+// Root endpoint
+app.get('/', (req, res) => {
+  res.status(200).json({ 
+    message: 'Secure Login API is running!',
+    version: '1.0.0',
+    endpoints: {
+      health: '/health',
+      login: '/api/auth/login',
+      register: '/api/auth/register',
+      profile: '/api/auth/profile'
+    }
+  });
+});
 
 // Routes
 app.use('/api/auth', authRoutes);
