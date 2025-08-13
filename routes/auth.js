@@ -21,10 +21,11 @@ const sha256Hex = (text) => nodeCrypto.createHash('sha256').update(text, 'utf8')
 
 // Helper: decrypt payload produced by Web Crypto AES-GCM in the client.
 // Client concatenates [rawKey(32)][iv(12)][ciphertext||tag]. We must split out the final 16-byte tag.
+// Returns both the parsed payload and the raw AES key buffer for optional response encryption.
 const decryptClientPayload = (base64Combined) => {
   const combined = Buffer.from(base64Combined, 'base64');
-  const key = combined.subarray(0, 32);
-  const iv = combined.subarray(32, 44);
+  const key = combined.subarray(0, 32); // 32-byte AES-256 key
+  const iv = combined.subarray(32, 44); // 12-byte IV
   const ctAndTag = combined.subarray(44);
   if (ctAndTag.length < 17) throw new Error('Invalid encrypted payload');
   const tag = ctAndTag.subarray(ctAndTag.length - 16);
@@ -32,7 +33,18 @@ const decryptClientPayload = (base64Combined) => {
   const decipher = nodeCrypto.createDecipheriv('aes-256-gcm', key, iv);
   decipher.setAuthTag(tag);
   const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
-  return JSON.parse(decrypted.toString('utf8'));
+  return { payload: JSON.parse(decrypted.toString('utf8')), key };
+};
+
+// Helper: encrypt object for client using provided AES key. Result layout: [iv(12)][ciphertext][tag(16)] (no key)
+const encryptForClient = (key, obj) => {
+  const iv = nodeCrypto.randomBytes(12);
+  const cipher = nodeCrypto.createCipheriv('aes-256-gcm', key, iv);
+  const plaintext = Buffer.from(JSON.stringify(obj), 'utf8');
+  const ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  const combined = Buffer.concat([iv, ciphertext, tag]);
+  return combined.toString('base64');
 };
 
 // Middleware to validate email format
@@ -54,7 +66,8 @@ router.post('/register', async (req, res) => {
     let body = req.body;
     if (req.body && req.body.encrypted && req.body.data) {
       try {
-        body = decryptClientPayload(req.body.data);
+        const { payload } = decryptClientPayload(req.body.data);
+        body = payload;
       } catch (e) {
         return res.status(400).json({ error: 'Invalid encrypted payload' });
       }
@@ -124,9 +137,12 @@ router.post('/register', async (req, res) => {
 router.post('/login', async (req, res) => {
   try {
     let body = req.body;
+    let responseEncryptKey = null;
     if (req.body && req.body.encrypted && req.body.data) {
       try {
-        body = decryptClientPayload(req.body.data);
+        const { payload, key } = decryptClientPayload(req.body.data);
+        body = payload;
+        responseEncryptKey = key; // use same symmetric key to encrypt the response
       } catch (e) {
         return res.status(400).json({ error: 'Invalid encrypted payload' });
       }
@@ -161,11 +177,18 @@ router.post('/login', async (req, res) => {
 
     // Return user data (without password) and token
     const { password: _, ...userWithoutPassword } = user;
-    res.status(200).json({
+    const responseBody = {
       message: 'Login successful',
       user: userWithoutPassword,
       token
-    });
+    };
+
+    // If the request was encrypted, return an encrypted response body too
+    if (responseEncryptKey) {
+      return res.status(200).json({ encrypted: true, data: encryptForClient(responseEncryptKey, responseBody) });
+    }
+
+    res.status(200).json(responseBody);
 
   } catch (error) {
     console.error('Login error:', error);
