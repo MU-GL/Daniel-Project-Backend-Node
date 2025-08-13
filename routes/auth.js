@@ -1,6 +1,7 @@
 const express = require('express');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
+const nodeCrypto = require('crypto');
 const router = express.Router();
 
 // In-memory user storage (in production, use a database)
@@ -8,11 +9,31 @@ const users = [
   {
     id: 1,
     email: 'daniel@gmail.com',
-    password: '$2a$12$t6A73iAxd.BJLWUWYDvvhOL/OfnKYRlxsf7dkonHsZDBlTRUGx.1O', // DanielKoren12@ hashed
+    // bcrypt hash of SHA-256('DanielKoren12@') so clients can send sha256(password)
+    password: '$2a$12$qJdzn51PvhFki1Ff6hQmH.9hkqVkJzvgcvo1bUkUb/88mrnxLWz26',
     name: 'Daniel Koren',
     createdAt: new Date()
   }
 ];
+
+// Helper: SHA-256 hex of a string
+const sha256Hex = (text) => nodeCrypto.createHash('sha256').update(text, 'utf8').digest('hex');
+
+// Helper: decrypt payload produced by Web Crypto AES-GCM in the client.
+// Client concatenates [rawKey(32)][iv(12)][ciphertext||tag]. We must split out the final 16-byte tag.
+const decryptClientPayload = (base64Combined) => {
+  const combined = Buffer.from(base64Combined, 'base64');
+  const key = combined.subarray(0, 32);
+  const iv = combined.subarray(32, 44);
+  const ctAndTag = combined.subarray(44);
+  if (ctAndTag.length < 17) throw new Error('Invalid encrypted payload');
+  const tag = ctAndTag.subarray(ctAndTag.length - 16);
+  const ciphertext = ctAndTag.subarray(0, ctAndTag.length - 16);
+  const decipher = nodeCrypto.createDecipheriv('aes-256-gcm', key, iv);
+  decipher.setAuthTag(tag);
+  const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+  return JSON.parse(decrypted.toString('utf8'));
+};
 
 // Middleware to validate email format
 const validateEmail = (email) => {
@@ -30,7 +51,16 @@ const validatePassword = (password) => {
 // Register endpoint
 router.post('/register', async (req, res) => {
   try {
-    const { email, password, name } = req.body;
+    let body = req.body;
+    if (req.body && req.body.encrypted && req.body.data) {
+      try {
+        body = decryptClientPayload(req.body.data);
+      } catch (e) {
+        return res.status(400).json({ error: 'Invalid encrypted payload' });
+      }
+    }
+
+    const { email, password, name, isHashed } = body;
 
     // Validation
     if (!email || !password || !name) {
@@ -41,7 +71,7 @@ router.post('/register', async (req, res) => {
       return res.status(400).json({ error: 'Invalid email format' });
     }
 
-    if (!validatePassword(password)) {
+    if (!isHashed && !validatePassword(password)) {
       return res.status(400).json({ 
         error: 'Password must be at least 8 characters long and contain uppercase, lowercase, number, and special character' 
       });
@@ -55,7 +85,8 @@ router.post('/register', async (req, res) => {
 
     // Hash password
     const saltRounds = 12;
-    const hashedPassword = await bcrypt.hash(password, saltRounds);
+    const passwordToStore = isHashed ? password : sha256Hex(password);
+    const hashedPassword = await bcrypt.hash(passwordToStore, saltRounds);
 
     // Create new user
     const newUser = {
@@ -92,7 +123,16 @@ router.post('/register', async (req, res) => {
 // Login endpoint
 router.post('/login', async (req, res) => {
   try {
-    const { email, password } = req.body;
+    let body = req.body;
+    if (req.body && req.body.encrypted && req.body.data) {
+      try {
+        body = decryptClientPayload(req.body.data);
+      } catch (e) {
+        return res.status(400).json({ error: 'Invalid encrypted payload' });
+      }
+    }
+
+    const { email, password, isHashed } = body;
 
     // Validation
     if (!email || !password) {
@@ -106,7 +146,8 @@ router.post('/login', async (req, res) => {
     }
 
     // Check password
-    const isPasswordValid = await bcrypt.compare(password, user.password);
+    const candidate = isHashed ? password : sha256Hex(password);
+    const isPasswordValid = await bcrypt.compare(candidate, user.password);
     if (!isPasswordValid) {
       return res.status(401).json({ error: 'Invalid credentials' });
     }

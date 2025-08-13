@@ -2,7 +2,14 @@ const express = require('express');
 const cors = require('cors');
 const helmet = require('helmet');
 const rateLimit = require('express-rate-limit');
+// Load environment variables
 require('dotenv').config({ path: './config.env' });
+
+// Ensure JWT_SECRET is available
+if (!process.env.JWT_SECRET) {
+  console.error('❌ JWT_SECRET environment variable is not set!');
+  process.exit(1);
+}
 
 const authRoutes = require('./routes/auth');
 
@@ -82,6 +89,12 @@ if (process.env.NODE_ENV !== 'production') {
     console.log(`📧 Default user: daniel@gmail.com`);
     console.log(`🔐 Default password: DanielKoren12@`);
   });
+} else {
+  // Log environment info in production
+  console.log('🌍 Production environment detected');
+  console.log(`🔑 JWT_SECRET set: ${process.env.JWT_SECRET ? 'Yes' : 'No'}`);
+  console.log(`📧 Default user: daniel@gmail.com`);
+  console.log(`🔐 Default password: DanielKoren12@`);
 }
 
 // Export for Vercel
